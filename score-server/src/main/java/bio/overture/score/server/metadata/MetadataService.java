@@ -89,9 +89,12 @@ public class MetadataService {
   public MetadataFile getFile(@NonNull String studyId, @NonNull String id) {
     log.debug("using " + metadataUrl + " for MetaData server");
     try {
-      return restTemplate
-          .getForEntity(metadataUrl + "/studies/" + studyId + "/files/" + id, MetadataFile.class)
-          .getBody();
+      val response =
+          retryTemplate.execute(
+              context ->
+                  restTemplate.getForEntity(
+                      metadataUrl + "/studies/" + studyId + "/files/" + id, MetadataFile.class));
+      return response.getBody();
     } catch (HttpClientErrorException e) {
       if (e.getStatusCode() == NOT_FOUND) {
         throw new IdNotFoundException(format("File %s is not registered on the server.", id));
@@ -155,10 +158,10 @@ public class MetadataService {
   }
 
   /**
-   * This custom RetryListener is added to the StorageClientAuthZConfig retryTemplate. It listens
-   * for any failures that are caused by an Unauthorized error from the rest template, when those
-   * occur we can clear the stored service token so that the retry attempt will be forced to fetch a
-   * fresh token.
+   * This custom RetryListener is added to the metadata retryTemplate. It listens for any failures
+   * caused by the metadata server rejecting the service token credentials, with either an
+   * Unauthorized (401) or Forbidden (403) response. When those occur we clear the stored service
+   * token so that the retry attempt will be forced to fetch a fresh token.
    */
   public class ResetUnauthorizedTokenRetryListener extends RetryListenerSupport {
 
@@ -170,10 +173,20 @@ public class MetadataService {
       if (throwable instanceof HttpClientErrorException) {
         HttpClientErrorException clientError = (HttpClientErrorException) throwable;
 
-        log.debug("errorCode:" + clientError.getStatusCode() + "Cause:" + clientError.getCause()  + " - Message:" + clientError.getMessage());
-        if (clientError.getStatusCode() == HttpStatus.UNAUTHORIZED) {
-          // Service Token failed verification by File-Transfer (Storage Service)
+        log.debug(
+            "errorCode:"
+                + clientError.getStatusCode()
+                + "Cause:"
+                + clientError.getCause()
+                + " - Message:"
+                + clientError.getMessage());
+        if (isRejectedCredentials(clientError.getStatusCode())) {
+          // Service Token was rejected by the metadata server (Song). Song responds with 403 for a
+          // service token that is expired, revoked, or otherwise not valid.
           // Clear the token so a new one will be fetched to build the retry request
+          log.info(
+              "Metadata server rejected the service token with status {}, clearing the stored token",
+              clientError.getStatusCode());
           authZRestClient.clearServiceVerificationToken();
         } else {
           // Other ClientErrorExceptions indicate our request is malformed and should not
@@ -181,6 +194,10 @@ public class MetadataService {
           context.setExhaustedOnly();
         }
       }
+    }
+
+    private boolean isRejectedCredentials(HttpStatus status) {
+      return status == HttpStatus.UNAUTHORIZED || status == HttpStatus.FORBIDDEN;
     }
   }
 
@@ -190,15 +207,20 @@ public class MetadataService {
     val retryTemplate = new RetryTemplate();
 
     // Retry all the default retryable exceptions, plus also
-    // HttpClientErrorExceptions which include UNAUTHORIZED
+    // HttpClientErrorExceptions which include UNAUTHORIZED and FORBIDDEN
     Map<Class<? extends Throwable>, Boolean> retryableExceptions =
         ImmutableMap.<Class<? extends Throwable>, Boolean>builder()
             .put(HttpClientErrorException.class, TRUE)
             .build();
     retryTemplate.setRetryPolicy(new SimpleRetryPolicy(maxRetries, retryableExceptions, true));
 
+    // When the listener ends retries early for a client error that is not a credentials rejection
+    // (for example 404), rethrow the original HttpClientErrorException instead of wrapping it in an
+    // ExhaustedRetryException, so callers can handle the response status.
+    retryTemplate.setThrowLastExceptionOnExhausted(true);
+
     // This custom listener resets the service verification token if the request is
-    // rejected as UNAUTHORIZED
+    // rejected as UNAUTHORIZED or FORBIDDEN
     retryTemplate.registerListener(new ResetUnauthorizedTokenRetryListener());
 
     return retryTemplate;
