@@ -131,7 +131,7 @@ public class UploadController {
     uploadService.recover(objectId, fileSize);
   }
 
-  @ProjectCodeScoped
+  @ProjectCodeReadScoped
   @RequestMapping(method = RequestMethod.GET, value = "/{object-id}/status")
   public @ResponseBody UploadProgress getUploadProgress(
       @PathVariable(value = "object-id") String objectId,
@@ -140,7 +140,7 @@ public class UploadController {
     return uploadService.getUploadStatus(objectId, uploadService.getUploadId(objectId), fileSize);
   }
 
-  @ProjectCodeScoped
+  @ProjectCodeReadScoped
   @RequestMapping(method = RequestMethod.GET, value = "/{object-id}")
   public @ResponseBody Boolean isObjectExist(@PathVariable("object-id") String objectId) {
     return uploadService.exists(objectId);
@@ -172,10 +172,15 @@ public class UploadController {
         "Token missing required scope to update project", new HttpHeaders(), HttpStatus.FORBIDDEN);
   }
 
-  /** Method Security Meta Annotation */
+  /** Method Security Meta Annotation for endpoints that modify an object */
   @Retention(RetentionPolicy.RUNTIME)
   @PreAuthorize("@projectSecurity.authorize(authentication,#objectId)")
   public @interface ProjectCodeScoped {}
+
+  /** Method Security Meta Annotation for endpoints that only read the upload state of an object */
+  @Retention(RetentionPolicy.RUNTIME)
+  @PreAuthorize("@projectSecurity.authorizeRead(authentication,#objectId)")
+  public @interface ProjectCodeReadScoped {}
 
   /** Logging helper */
   protected String hashToken(String accessToken) {

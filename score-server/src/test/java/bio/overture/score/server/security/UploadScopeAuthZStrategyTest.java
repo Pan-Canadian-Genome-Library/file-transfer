@@ -20,7 +20,9 @@ import org.junit.Before;
 import org.junit.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
-/** Upload (modify) authorization with the PCGL AuthZ provider. */
+/**
+ * Upload authorization, for modifying and for reading upload state, with the PCGL AuthZ provider.
+ */
 public class UploadScopeAuthZStrategyTest {
 
   private static final String STUDY = "STUDY-A";
@@ -75,6 +77,35 @@ public class UploadScopeAuthZStrategyTest {
   public void unsupportedAuthenticationCannotModify() {
     assertFalse(
         strategy.authorize(
+            new org.springframework.security.authentication.TestingAuthenticationToken(
+                "someone", "pw"),
+            OBJECT_ID));
+  }
+
+  @Test
+  public void verifiedServiceCanReadUploadState() {
+    var service =
+        new AuthZServiceTokenAuthentication(
+            new AuthZServiceTokenCredentials("some-service", "token"), Collections.emptyList());
+
+    assertTrue(strategy.authorizeRead(service, OBJECT_ID));
+    verifyNoInteractions(metadataService);
+  }
+
+  @Test
+  public void userWithEditableStudyCanReadUploadState() {
+    assertTrue(strategy.authorizeRead(user(false, List.of(STUDY), List.of()), OBJECT_ID));
+  }
+
+  @Test
+  public void userWithReadableStudyOnlyCannotReadUploadState() {
+    assertFalse(strategy.authorizeRead(user(false, List.of(), List.of(STUDY)), OBJECT_ID));
+  }
+
+  @Test
+  public void unsupportedAuthenticationCannotReadUploadState() {
+    assertFalse(
+        strategy.authorizeRead(
             new org.springframework.security.authentication.TestingAuthenticationToken(
                 "someone", "pw"),
             OBJECT_ID));

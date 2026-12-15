@@ -39,6 +39,11 @@ public class NoSecurityConfig extends WebSecurityConfigurerAdapter {
   public interface AnonymousScopeAuthorizationStategy {
 
     boolean authorize(@NonNull Authentication authentication, @NonNull String objectId);
+
+    default boolean authorizeRead(
+        @NonNull Authentication authentication, @NonNull String objectId) {
+      return authorize(authentication, objectId);
+    }
   }
 
   @Bean

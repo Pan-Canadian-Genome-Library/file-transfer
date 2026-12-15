@@ -51,13 +51,41 @@ public class UploadScopeAuthorizationStrategy extends AbstractScopeAuthorization
    * AuthZAuthorizationService#canEditStudy}, is granted access. Services are always denied.
    */
   public boolean authorize(@NonNull Authentication authentication, @NonNull final String objectId) {
+    return authorize(authentication, objectId, false);
+  }
+
+  /**
+   * Checks whether the request may read the upload state of an object, such as whether it exists or
+   * how much of it has been uploaded. The result is logged at INFO level with the requester,
+   * object, study, and reason.
+   *
+   * <p>With the pcglauthz provider, access is granted to:
+   *
+   * <ul>
+   *   <li>a verified service, for every study
+   *   <li>a user who can edit the object's study, per {@link
+   *       AuthZAuthorizationService#canEditStudy}
+   * </ul>
+   *
+   * <p>Other providers apply the same upload scope check as {@link #authorize}.
+   */
+  public boolean authorizeRead(
+      @NonNull Authentication authentication, @NonNull final String objectId) {
+    return authorize(authentication, objectId, true);
+  }
+
+  private boolean authorize(
+      Authentication authentication, final String objectId, boolean readOnly) {
     String studyId = null;
     AccessDecision decision;
 
     if ("pcglauthz".equalsIgnoreCase(this.getProvider())) {
       if (authentication instanceof AuthZServiceTokenAuthentication) {
         // Verified service token. Services have read-only access and cannot modify data.
-        decision = AccessDecision.deny("services have read-only access");
+        decision =
+            readOnly
+                ? AccessDecision.grant("verified service")
+                : AccessDecision.deny("services have read-only access");
       } else if (authentication instanceof AuthZUserTokenAuthentication) {
         studyId = fetchStudyId(objectId);
         if (studyId == null) {
@@ -75,6 +103,6 @@ public class UploadScopeAuthorizationStrategy extends AbstractScopeAuthorization
       decision = checkScopes(authentication, objectId);
     }
 
-    return logAccess("write", objectId, studyId, authentication, decision);
+    return logAccess(readOnly ? "read" : "write", objectId, studyId, authentication, decision);
   }
 }
