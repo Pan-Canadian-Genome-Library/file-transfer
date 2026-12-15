@@ -18,10 +18,10 @@ package bio.overture.score.server.security.scope;
 
 import bio.overture.score.server.metadata.MetadataService;
 import bio.overture.score.server.repository.auth.KeycloakAuthorizationService;
+import bio.overture.score.server.security.AccessDecision;
 import bio.overture.score.server.security.authz.AuthZAuthorizationService;
 import bio.overture.score.server.security.authz.AuthZServiceTokenAuthentication;
 import bio.overture.score.server.security.authz.AuthZUserTokenAuthentication;
-import java.util.Set;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,39 +43,66 @@ public class UploadScopeAuthorizationStrategy extends AbstractScopeAuthorization
     super(studyPrefix, studySuffix, systemScope, metadataService, provider);
   }
 
+  /**
+   * Checks whether the request may modify (upload, finalize, delete or cancel) an object. The
+   * result is logged at INFO level with the requester, object, study, and reason.
+   *
+   * <p>With the pcglauthz provider, only a user who can edit the object's study, per {@link
+   * AuthZAuthorizationService#canEditStudy}, is granted access. Services are always denied.
+   */
   public boolean authorize(@NonNull Authentication authentication, @NonNull final String objectId) {
+    return authorize(authentication, objectId, false);
+  }
 
-    // PCGL AuthZ
+  /**
+   * Checks whether the request may read the upload state of an object, such as whether it exists or
+   * how much of it has been uploaded. The result is logged at INFO level with the requester,
+   * object, study, and reason.
+   *
+   * <p>With the pcglauthz provider, access is granted to:
+   *
+   * <ul>
+   *   <li>a verified service, for every study
+   *   <li>a user who can edit the object's study, per {@link
+   *       AuthZAuthorizationService#canEditStudy}
+   * </ul>
+   *
+   * <p>Other providers apply the same upload scope check as {@link #authorize}.
+   */
+  public boolean authorizeRead(
+      @NonNull Authentication authentication, @NonNull final String objectId) {
+    return authorize(authentication, objectId, true);
+  }
+
+  private boolean authorize(
+      Authentication authentication, final String objectId, boolean readOnly) {
+    String studyId = null;
+    AccessDecision decision;
+
     if ("pcglauthz".equalsIgnoreCase(this.getProvider())) {
       if (authentication instanceof AuthZServiceTokenAuthentication) {
-        // Verified service token. Services have permission to upload data.
-        return true;
-      }
-      if (authentication instanceof AuthZUserTokenAuthentication) {
-
-        String studyId = fetchStudyId(objectId);
-
+        // Verified service token. Services have read-only access and cannot modify data.
+        decision =
+            readOnly
+                ? AccessDecision.grant("verified service")
+                : AccessDecision.deny("services have read-only access");
+      } else if (authentication instanceof AuthZUserTokenAuthentication) {
+        studyId = fetchStudyId(objectId);
         if (studyId == null) {
-          log.warn("No study found for objectId {}", objectId);
-          return false;
+          decision = AccessDecision.deny("no study found for object");
+        } else {
+          val claims = ((AuthZUserTokenAuthentication) authentication).getUserClaims();
+          decision = authZAuthorizationService.canEditStudy(claims, studyId);
         }
-        val claims = ((AuthZUserTokenAuthentication) authentication).getUserClaims();
-        return authZAuthorizationService.canEditStudy(claims, studyId);
+      } else {
+        // Fallthrough case for if something unexpected happened and the Authentication object
+        // does not match any of the expected types. Deny access to protected resource.
+        decision = unsupportedAuthentication(authentication);
       }
-
-      // Fallthrough case for if something unexpected happened and the Authentication object does
-      // not match any of the expected types. Deny access to protected resource.
-      return false;
+    } else {
+      decision = checkScopes(authentication, objectId);
     }
 
-    // Provider is not PCGL AuthZ:
-    Set<String> grantedScopes = getGrantedScopes(authentication);
-
-    if (verifyOneOfSystemScope(grantedScopes)) {
-      log.info("System-level upload authorization granted");
-      return true;
-    }
-    log.info("Checking study-level authorization for objectId {}", objectId);
-    return verifyOneOfStudyScope(grantedScopes, objectId);
+    return logAccess(readOnly ? "read" : "write", objectId, studyId, authentication, decision);
   }
 }
